@@ -75,6 +75,9 @@ class Tree(object):
         self.lvl_reads = lvl_reads
         self.children = []
         self.parent =  parent
+        #Taxid at the estimation level that this node counts towards:
+        #None if no ancestor has that level, -1 if that ancestor is below the threshold
+        self.est_taxid = None
         if children is not None:
             for child in children:
                 self.add_child(child)
@@ -270,9 +273,6 @@ def main():
     abundance_lvl = args.level
     if args.level in lvl_dict:
         abundance_lvl = lvl_dict[args.level]
-    branch = 0
-    if len(args.level) > 1:
-        branch = int(args.level[1:])
 
     #Initialize variables
     root_node = -1
@@ -295,7 +295,6 @@ def main():
     i_file = open(args.in_file, 'r')
     map2lvl_taxids = {}
     lvl_taxids = {} 
-    last_taxid = -1
     u_reads = 0
     for line in i_file:
         #Error checking for krakenuniq output files
@@ -327,43 +326,38 @@ def main():
         while level_num != (prev_node.level_num + 1):
             prev_node = prev_node.parent
         #Determine correct level ID
-        test_branch = 0
         if len(level_id.strip()) == 0:
             level_id = '-'
         if level_id == '-' or len(level_id)> 1:
             if prev_node.level_id in main_lvls:
                 level_id = prev_node.level_id + '1'
-                test_branch = 1
             else:
                 num = int(prev_node.level_id[-1]) + 1
-                test_branch = num
                 level_id = prev_node.level_id[:-1] + str(num)
         #Desired level for abundance estimation or below
+        est_taxid = prev_node.est_taxid
         if level_id == args.level:
             n_lvl_total += 1
             #Account for threshold at level
             if all_reads < int(args.thresh):
                 n_lvl_del += 1
                 ignored_reads += all_reads
-                last_taxid = -1
+                est_taxid = -1
             else: 
                 #If level contains enough reads - save for abundance estimation
                 n_lvl_est += 1
                 kept_reads += all_reads
                 lvl_taxids[taxid] = [name, all_reads, level_reads, 0] #keep level reads
                 #lvl_taxids[taxid] = [name, all_reads, 0, 0] #do not keep level reads
-                last_taxid = taxid
+                est_taxid = taxid
                 map2lvl_taxids[taxid] = [taxid, level_reads, 0]
-        elif (branch > 0 and test_branch > branch):
-            #For all nodes below desired level 
-            if last_taxid != -1:
-                map2lvl_taxids[taxid] = [last_taxid, level_reads,0]
         elif main_lvls.index(level_id[0]) >= branch_lvl:
             #For all nodes below the desired level 
-            if last_taxid != -1:
-                map2lvl_taxids[taxid] = [last_taxid, level_reads,0]
+            if est_taxid != -1:
+                map2lvl_taxids[taxid] = [est_taxid, level_reads,0]
         #Add node to tree
         curr_node = Tree(name, taxid, level_num, level_id, all_reads, level_reads, None, prev_node)
+        curr_node.est_taxid = est_taxid
         prev_node.add_child(curr_node)
         prev_node = curr_node 
     i_file.close()
@@ -453,6 +447,11 @@ def main():
     #For all genomes, map reads up to level
     for genome in map2lvl_taxids:
         [lvl_taxid,all_reads,add_reads] = map2lvl_taxids[genome]
+        #No taxon at this level to add the reads to
+        if lvl_taxid is None:
+            distributed_reads -= add_reads
+            nondistributed_reads += add_reads
+            continue
         lvl_taxids[lvl_taxid][3] += add_reads 
 
     #Sum all of the reads for the desired level -- use for fraction of reads
